@@ -50,7 +50,7 @@ def should_verify(
     - Number of non-excluded files >= min_files_changed threshold
     """
     if config is None:
-        config = ProofConfig()
+        config = ProofConfig.load()
 
     # Check always_verify first
     for f in files_changed:
@@ -101,39 +101,76 @@ def build_verification_prompt(request: VerificationRequest) -> str:
 **Review the actual diff. Be specific. Cite exact code. The author CANNOT verify their own work. Default to FAIL if you find ANY critical security issue.**"""
 
 
+# Match complete verdict headings, not headings that merely begin with a verdict
+# word. A single # is intentionally excluded so prose such as "# pass" cannot
+# override an earlier verdict.
+_VERDICT_HEADING = re.compile(
+    r"^(?: {0,3}>[ \t]?)* {0,3}(?:final[ \t]+verdict[ \t]*:[ \t]*)?"
+    r"\*{0,2}[ \t]*#{2,6}[ \t]*(?:verdict[ \t]*:[ \t]*)?"
+    r"(pass|fail|partial)(?P<suffix>.*?)[ \t]*\*{0,2}[ \t]*$",
+    re.IGNORECASE,
+)
+_VERDICT_DECORATION = re.compile(
+    r"(?:[ \t]+#+)?[ \t]*(?:✅|❌|⚠️)?[ \t]*"
+)
+_FENCE_OPEN = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`+|~+)[ \t]*$")
+
+
+def _lines_outside_fenced_blocks(response: str) -> list[str]:
+    """Return Markdown lines outside fenced code blocks."""
+    visible_lines = []
+    fence: tuple[str, int] | None = None
+
+    for line in response.splitlines():
+        if fence:
+            closing = _FENCE_CLOSE.fullmatch(line)
+            if (
+                closing
+                and closing.group(1)[0] == fence[0]
+                and len(closing.group(1)) >= fence[1]
+            ):
+                fence = None
+            continue
+
+        opening = _FENCE_OPEN.fullmatch(line)
+        if opening:
+            marker, info = opening.groups()
+            if marker[0] != "`" or "`" not in info:
+                fence = (marker[0], len(marker))
+                continue
+
+        visible_lines.append(line)
+
+    return visible_lines
+
+
 def parse_verdict(response: str) -> VerificationResult:
     """Parse a verifier's response into a structured result.
 
-    Looks for verdict keywords and extracts issues/evidence.
-    Uses LAST occurrence of verdict to avoid prompt-echo false positives.
-    Handles common model output variations like '### Verdict: PASS'.
+    Any complete FAIL heading takes priority, followed by PARTIAL and PASS.
+    This fails closed when examples or quoted/fenced headings are present.
+    Indented code headings are excluded; fences are not needed to select a
+    verdict. Issues and unverifiable items are extracted outside fenced blocks.
     """
-    
-    # Regex patterns to match various model output formats:
-    # ### PASS, ### Verdict: PASS, **### PASS**, ## PASS, #### Verdict: PASS, etc.
-    patterns = [
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?fail(?:\s|$|\*)', Verdict.FAIL),
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?partial(?:\s|$|\*)', Verdict.PARTIAL),
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?pass(?:\s|$|\*)', Verdict.PASS),
-    ]
-    
-    # Find ALL verdict matches, use the LAST one (avoid prompt-echo)
-    verdict_matches = []
-    for pattern, verdict_type in patterns:
-        for match in re.finditer(pattern, response, re.IGNORECASE | re.MULTILINE):
-            verdict_matches.append((match.start(), verdict_type))
-    
-    # Sort by position and take the last match
-    if verdict_matches:
-        verdict = max(verdict_matches, key=lambda x: x[0])[1]
-    else:
-        # If no structured heading found, default to PARTIAL (safe)
-        verdict = Verdict.PARTIAL
+    visible_lines = _lines_outside_fenced_blocks(response)
+    matches = []
+    for line in response.splitlines():
+        if line.startswith("\t") or line.startswith("    "):
+            continue
+        match = _VERDICT_HEADING.fullmatch(line)
+        if match and _VERDICT_DECORATION.fullmatch(match.group("suffix")):
+            matches.append(Verdict(match.group(1).lower()))
+    verdict = next(
+        (candidate for candidate in (Verdict.FAIL, Verdict.PARTIAL, Verdict.PASS)
+         if candidate in matches),
+        Verdict.PARTIAL,
+    )
 
     # Extract issues (lines starting with - after FAIL section)
     issues: list[str] = []
     in_fail = False
-    for line in response.split("\n"):
+    for line in visible_lines:
         if "FAIL" in line and "#" in line:
             in_fail = True
             continue
@@ -145,7 +182,7 @@ def parse_verdict(response: str) -> VerificationResult:
     # Extract unverifiable items (for PARTIAL)
     unverifiable: list[str] = []
     in_unverified = False
-    for line in response.split("\n"):
+    for line in visible_lines:
         if "could not be verified" in line.lower() or "unverifiable" in line.lower():
             in_unverified = True
             continue

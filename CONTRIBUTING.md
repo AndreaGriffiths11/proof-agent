@@ -40,7 +40,7 @@ pip install -e ".[dev]"
 proof-agent/
 ├── proof_agent/          # Python package
 │   ├── __init__.py       # Package exports
-│   ├── byok.py           # BYOK provider client
+│   ├── copilot_sdk.py    # Copilot SDK and BYOK verification
 │   ├── cli.py            # CLI entry points
 │   ├── config.py         # Configuration loading
 │   └── verifier.py       # Verification logic and prompt generation

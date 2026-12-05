@@ -10,7 +10,7 @@ Adversarial verification for AI-generated work. The worker and verifier are alwa
 
 ## Tech Stack
 
-- **Python 3.9+**
+- **Python 3.11+**
 - **GitHub Actions** — Zero-config CI/CD integration
 - **GitHub Copilot SDK** — Independent verifier runtime
 - **Static analysis** — Reviews git diffs, does NOT execute code
@@ -61,9 +61,9 @@ Verdict: PASS / FAIL / PARTIAL
 
 ## Dependencies
 
-- GitHub Actions (`actions/checkout@v4`, `actions/setup-python@v5`)
+- GitHub Actions (`actions/checkout`, `actions/setup-python`, SHA-pinned in CI)
 - GitHub Copilot SDK (requires `copilot-requests: write` permission in Actions)
-- Python packages: `github-copilot-sdk`, `pyyaml`, `requests`
+- Python packages: `microsoft-copilot-sdk`, `pyyaml`
 
 ## GitHub Action Usage
 
@@ -93,6 +93,6 @@ Verdict: PASS / FAIL / PARTIAL
 
 ## Release
 
-- **Latest:** v1.0.8
+- **Latest:** v2.0.0
 - **Repo:** https://github.com/AndreaGriffiths11/proof-agent
 - **Marketplace:** https://github.com/marketplace/actions/proof-agent-verify

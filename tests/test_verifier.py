@@ -36,6 +36,11 @@ class TestShouldVerify:
     def test_empty_files(self):
         assert should_verify([]) is False
 
+    def test_loads_yaml_from_cwd_by_default(self, tmp_path, monkeypatch):
+        (tmp_path / "proof-agent.yaml").write_text("thresholds:\n  min_files_changed: 1\n")
+        monkeypatch.chdir(tmp_path)
+        assert should_verify(["a.py"]) is True
+
 
 # --- parse_verdict ---
 
@@ -69,8 +74,8 @@ class TestParseVerdict:
         result = parse_verdict(text)
         assert len(result.issues) == 2
 
-    def test_prompt_echo_false_fail(self):
-        """Regression: Verifier echoes prompt example, uses LAST verdict."""
+    def test_prompt_echo_fail_takes_priority_over_pass(self):
+        """A complete FAIL heading must not be overridden by an example PASS."""
         text = """Here's an example of a FAIL verdict:
 
 ### FAIL
@@ -83,8 +88,7 @@ No security issues found.
 Code is safe to merge.
 """
         result = parse_verdict(text)
-        # Should use LAST occurrence (PASS), not first (FAIL from example)
-        assert result.verdict == Verdict.PASS
+        assert result.verdict == Verdict.FAIL
 
     def test_gemma_verdict_format(self):
         """Test Gemma's '### Verdict: PASS' format."""
@@ -116,8 +120,7 @@ Code is safe to merge.
         result = parse_verdict(text)
         assert result.verdict == Verdict.PASS
 
-    def test_multiple_verdict_formats_last_wins(self):
-        """Test that when multiple formats exist, last one wins."""
+    def test_fail_takes_priority_over_partial_and_pass(self):
         text = """## FAIL
 Early fail assessment
 
@@ -128,13 +131,73 @@ Actually, some things unclear
 Final decision: all good
 """
         result = parse_verdict(text)
-        assert result.verdict == Verdict.PASS
+        assert result.verdict == Verdict.FAIL
+
+    def test_partial_takes_priority_over_pass(self):
+        assert parse_verdict("### PASS\n### PARTIAL").verdict == Verdict.PARTIAL
 
     def test_whitespace_handling(self):
         """Test verdict patterns with various whitespace."""
         text = "###    PASS   \n\nWith extra spaces."
         result = parse_verdict(text)
         assert result.verdict == Verdict.PASS
+
+    @pytest.mark.parametrize("trailing", [
+        "Use C# pass by ref here",
+        "### Pass-by-reference semantics",
+        "### PASS: requirements for approval",
+    ])
+    def test_later_non_verdict_text_does_not_override_fail(self, trailing):
+        result = parse_verdict(f"### FAIL\n- bug\n\n{trailing}\n")
+        assert result.verdict == Verdict.FAIL
+
+    def test_inline_final_verdict_after_echoed_pass(self):
+        text = "Example:\n### PASS\n\nSQL injection in auth.py:42.\n\nFinal verdict: ### FAIL\n"
+        assert parse_verdict(text).verdict == Verdict.FAIL
+
+    @pytest.mark.parametrize("later", ["### PASS criteria", "# pass"])
+    def test_incomplete_heading_does_not_override_fail(self, later):
+        result = parse_verdict(f"### FAIL\n- bug\n\n{later}\n")
+        assert result.verdict == Verdict.FAIL
+
+    def test_fenced_verdict_examples_do_not_override_fail(self):
+        text = """### FAIL
+- bug
+
+```markdown
+### PASS
+```
+
+~~~markdown
+### PASS
+~~~
+"""
+        result = parse_verdict(text)
+        assert result.verdict == Verdict.FAIL
+        assert result.issues == ["bug"]
+
+    def test_indented_code_fence_does_not_hide_verdict(self):
+        result = parse_verdict("    ```markdown\n### FAIL\n")
+        assert result.verdict == Verdict.FAIL
+
+    @pytest.mark.parametrize("indent", ["    ", "\t"])
+    def test_indented_code_verdict_is_not_accepted(self, indent):
+        assert parse_verdict(f"### FAIL\n{indent}### PASS\n").verdict == Verdict.FAIL
+        assert parse_verdict(f"{indent}### PASS\n").verdict == Verdict.PARTIAL
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> ```markdown\n> ### FAIL\n> ```\n\n### PASS\n",
+            "- ```markdown\n  ### FAIL\n  ```\n\n### PASS\n",
+        ],
+    )
+    def test_quoted_or_list_fenced_fail_takes_priority(self, text):
+        assert parse_verdict(text).verdict == Verdict.FAIL
+
+    def test_fence_closer_allows_trailing_tabs_for_issue_extraction(self):
+        text = "### FAIL\n```markdown\n- example issue\n```\t\n- real issue\n"
+        assert parse_verdict(text).issues == ["real issue"]
 
 
 # --- ProofConfig.load ---
@@ -143,18 +206,16 @@ class TestProofConfigLoad:
     def test_defaults_when_no_file(self, tmp_path):
         config = ProofConfig.load(tmp_path / "nonexistent.yaml")
         assert config.thresholds.min_files_changed == 3
-        assert config.retry.max_attempts == 3
 
     def test_load_from_yaml(self, tmp_path):
         f = tmp_path / "proof-agent.yaml"
-        f.write_text("thresholds:\n  min_files_changed: 5\nretry:\n  max_attempts: 2\n")
+        f.write_text("thresholds:\n  min_files_changed: 5\n")
         config = ProofConfig.load(f)
         assert config.thresholds.min_files_changed == 5
-        assert config.retry.max_attempts == 2
 
     def test_partial_yaml(self, tmp_path):
         f = tmp_path / "proof-agent.yaml"
-        f.write_text("thresholds:\n  min_files_changed: 10\n")
+        f.write_text("thresholds:\n  always_verify: ['*.sql']\n")
         config = ProofConfig.load(f)
-        assert config.thresholds.min_files_changed == 10
-        assert config.retry.max_attempts == 3  # default
+        assert config.thresholds.always_verify == ["*.sql"]
+        assert config.thresholds.min_files_changed == 3  # default

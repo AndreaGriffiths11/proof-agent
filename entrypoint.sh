@@ -1,6 +1,43 @@
 #!/bin/bash
 set -e
 
+ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Random delimiter so verifier text can't close the block and inject other outputs.
+set_multiline_output() {
+    local name="$1" value="$2" delim
+    delim="ghadelim_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    {
+        printf '%s<<%s\n' "$name" "$delim"
+        printf '%s\n' "$value"
+        printf '%s\n' "$delim"
+    } >> "$GITHUB_OUTPUT"
+}
+
+# Close an unclosed Markdown fence left open by truncation.
+close_open_fence() {
+    printf '%s' "$1" | python3 -I "$ACTION_DIR/scripts/comment_markdown.py" close-open-fence
+}
+
+markdown_fence() {
+    printf '%s' "$1" | python3 -I "$ACTION_DIR/scripts/comment_markdown.py" safe-fence
+}
+
+post_pr_comment() {
+    local body="$1" response
+    if response=$(jq -n --arg body "$body" '{body: $body}' | curl -sS --fail-with-body -X POST \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+        -d @-); then
+        echo "✅ Comment posted!"
+    else
+        echo "::warning::Could not post PR comment"
+        printf '%s\n' "$response" | head -5
+    fi
+}
+
 echo "🤖 Proof Agent — Adversarial Verification"
 echo "=========================================="
 echo ""
@@ -23,10 +60,8 @@ if echo "$PROMPT_CONTENT" | grep -q "^SKIP:"; then
     VERDICT="$PROMPT_CONTENT"
     
     # Set outputs
-    echo "verdict=$VERDICT_TYPE" >> $GITHUB_OUTPUT
-    echo "summary<<EOF" >> $GITHUB_OUTPUT
-    echo "$VERDICT" >> $GITHUB_OUTPUT
-    echo "EOF" >> $GITHUB_OUTPUT
+    echo "verdict=$VERDICT_TYPE" >> "$GITHUB_OUTPUT"
+    set_multiline_output summary "$VERDICT"
     
     # Post as PR comment if requested
     if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
@@ -39,20 +74,13 @@ if echo "$PROMPT_CONTENT" | grep -q "^SKIP:"; then
 
 > $SKIP_REASON
 
-Proof Agent runs when at least 3 files changed or a sensitive file is touched.
+Proof Agent runs when the file-count threshold (default 3) is met or a sensitive file is touched.
 
 To force verification, set \`force: true\` in the action or run \`--force\` from the CLI.
 
 [🔗 View logs]($RUN_URL)"
         
-        curl -X POST \
-          -H "Accept: application/vnd.github+json" \
-          -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
-          -H "X-GitHub-Api-Version: 2022-11-28" \
-          "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-          -d "{\"body\":$(echo "$COMMENT_BODY" | jq -Rs .)}" \
-          && echo "✅ Comment posted!" \
-          || echo "⚠️ Could not post PR comment"
+        post_pr_comment "$COMMENT_BODY"
     fi
     
     echo "✨ Verification complete (skipped)!"
@@ -61,52 +89,38 @@ fi
 
 echo ""
 
-# Check if BYOK mode is enabled
+# Select GitHub Copilot or the SDK's named BYOK provider.
 if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
+    VERIFIER_MODEL="${PROOF_AGENT_VERIFIER_MODEL:-${PROOF_AGENT_MODEL:-not configured}}"
     echo "🔑 BYOK Mode Enabled"
     echo "   Provider: $PROOF_AGENT_PROVIDER_TYPE"
     # Mask potential credentials in URL
     MASKED_URL=$(echo "$PROOF_AGENT_PROVIDER_BASE_URL" | sed 's/\?.*$//' | sed 's/:[^@]*@/:***@/')
     echo "   Base URL: $MASKED_URL"
-    echo "   Model: ${PROOF_AGENT_MODEL:-default}"
+    echo "   Model: $VERIFIER_MODEL"
     echo ""
-    
-    # Use the proof-agent Python package for BYOK verification
-    echo "📝 Running verification via custom provider..."
-    
-    COPILOT_EXIT=0
-    VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-byok) || COPILOT_EXIT=$?
-    
-    if [ "$COPILOT_EXIT" -ne 0 ]; then
-        echo "⚠️ BYOK verification failed (exit $COPILOT_EXIT)"
-        echo "Error output:"
-        echo "$VERDICT"
-        echo ""
-        echo "Falling back to manual review mode"
-        VERDICT="### PARTIAL\nBYOK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
-        VERDICT=$(printf '%b' "$VERDICT")
-    fi
+    echo "📝 Running verification via Copilot SDK BYOK..."
 else
-    # Default GitHub Copilot SDK path. GitHub Models/gh-models is deprecated.
     COPILOT_MODEL="${PROOF_AGENT_COPILOT_MODEL:-${PROOF_AGENT_MODEL:-auto}}"
-    
-    echo "📝 Sending verification prompt via GitHub Copilot SDK ($COPILOT_MODEL)..."
-    echo ""
-    
-    COPILOT_EXIT=0
-    VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-copilot 2>&1) || COPILOT_EXIT=$?
-    
-    if [ "$COPILOT_EXIT" -ne 0 ]; then
-        echo "⚠️ Copilot SDK verification failed (exit $COPILOT_EXIT)"
-        echo "Error output:"
-        echo "$VERDICT"
-        echo ""
-        echo "Falling back to manual review mode — prompt saved to verification_prompt.txt"
-        echo "Review the prompt manually and assign a verdict."
-        echo ""
-        VERDICT="### PARTIAL\nCopilot SDK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
-        VERDICT=$(printf '%b' "$VERDICT")
+    if [ -n "$PROOF_AGENT_FUSION_TIER" ]; then
+        COPILOT_MODEL="Fusion (${PROOF_AGENT_FUSION_TIER})"
     fi
+    echo "📝 Sending verification prompt via GitHub Copilot SDK ($COPILOT_MODEL)..."
+fi
+
+COPILOT_EXIT=0
+VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-copilot 2>&1) || COPILOT_EXIT=$?
+
+if [ "$COPILOT_EXIT" -ne 0 ]; then
+    echo "⚠️ Copilot SDK verification failed (exit $COPILOT_EXIT)"
+    echo "Error output:"
+    echo "$VERDICT"
+    echo ""
+    echo "Falling back to manual review mode — prompt saved to verification_prompt.txt"
+    echo "Review the prompt manually and assign a verdict."
+    echo ""
+    VERDICT="### PARTIAL\nCopilot SDK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
+    VERDICT=$(printf '%b' "$VERDICT")
 fi
 
 # Save full verdict
@@ -125,10 +139,8 @@ case "$VERDICT_TYPE" in
 esac
 
 # Set outputs
-echo "verdict=$VERDICT_TYPE" >> $GITHUB_OUTPUT
-echo "summary<<EOF" >> $GITHUB_OUTPUT
-echo "$VERDICT" >> $GITHUB_OUTPUT
-echo "EOF" >> $GITHUB_OUTPUT
+echo "verdict=$VERDICT_TYPE" >> "$GITHUB_OUTPUT"
+set_multiline_output summary "$VERDICT"
 
 # Post as PR comment if requested
 if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
@@ -139,51 +151,54 @@ if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
     COMMENT_MODE="${INPUT_COMMENT_MODE:-collapse}"
     MAX_LENGTH="${INPUT_MAX_COMMENT_LENGTH:-2000}"
     
-    # Format verdict for PR comment based on mode
+    # Truncate the analysis before wrapping it, so the fence and <details> stay closed.
+    VERDICT_BODY="$VERDICT"
+    TRUNCATED=false
+    if [ ${#VERDICT_BODY} -gt "$MAX_LENGTH" ]; then
+        VERDICT_BODY="${VERDICT_BODY:0:$MAX_LENGTH}"
+        TRUNCATED=true
+    fi
+
+    # Format verdict for PR comment based on mode.
+    VERDICT_FENCE=$(markdown_fence "$VERDICT_BODY")
     case "$COMMENT_MODE" in
         summary)
-            VERDICT_SUMMARY=$(echo "$VERDICT" | head -20)
+            VERDICT_SUMMARY=$(close_open_fence "$(echo "$VERDICT_BODY" | head -20)")
             VERDICT_FORMATTED="$VERDICT_SUMMARY
 
 <details>
 <summary>Full analysis</summary>
 
-\`\`\`
-$VERDICT
-\`\`\`
+$VERDICT_FENCE
+$VERDICT_BODY
+$VERDICT_FENCE
 
 [View full output in action logs]($RUN_URL)
 </details>"
             ;;
         collapse)
-            VERDICT_FIRST_PARA=$(echo "$VERDICT" | head -10)
+            VERDICT_FIRST_PARA=$(close_open_fence "$(echo "$VERDICT_BODY" | head -10)")
             VERDICT_FORMATTED="$VERDICT_FIRST_PARA
 
 <details>
 <summary>📋 Full verification details</summary>
 
-\`\`\`
-$VERDICT
-\`\`\`
+$VERDICT_FENCE
+$VERDICT_BODY
+$VERDICT_FENCE
 </details>
 
 [🔗 View full logs]($RUN_URL)"
             ;;
-        full)
-            VERDICT_FORMATTED="$VERDICT"
-            ;;
         *)
-            VERDICT_FORMATTED="$VERDICT"
+            VERDICT_FORMATTED=$(close_open_fence "$VERDICT_BODY")
             ;;
     esac
     
-    # Truncate if too long
-    if [ ${#VERDICT_FORMATTED} -gt "$MAX_LENGTH" ]; then
-        VERDICT_FORMATTED="${VERDICT_FORMATTED:0:$MAX_LENGTH}
+    if [ "$TRUNCATED" = true ]; then
+        VERDICT_FORMATTED="$VERDICT_FORMATTED
 
-...*[truncated]*
-
-[📋 View full output in action logs]($RUN_URL)"
+...*[truncated]* [📋 View full output in action logs]($RUN_URL)"
     fi
     
     # Verdict badge
@@ -195,11 +210,14 @@ $VERDICT
         *)       VERDICT_BADGE="❓ **$VERDICT_TYPE**" ;;
     esac
     
-    # Provider info for BYOK
+    # Provider info
     PROVIDER_INFO=""
-    if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
-        PROVIDER_MODEL="${PROOF_AGENT_MODEL:-custom model}"
-        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $PROVIDER_MODEL*"
+    if [ "$COPILOT_EXIT" -ne 0 ]; then
+        PROVIDER_INFO="*Copilot SDK verification failed; review the saved prompt manually.*"
+    elif [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
+        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $VERIFIER_MODEL via BYOK*"
+    elif [ -n "$PROOF_AGENT_FUSION_TIER" ]; then
+        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with Copilot Fusion (${PROOF_AGENT_FUSION_TIER})*"
     else
         PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with GitHub Copilot*"
     fi
@@ -213,14 +231,7 @@ $VERDICT_FORMATTED
 ---
 $PROVIDER_INFO"
     
-    curl -X POST \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-      -d "{\"body\":$(echo "$COMMENT_BODY" | jq -Rs .)}" \
-      && echo "✅ Comment posted!" \
-      || echo "⚠️ Could not post PR comment"
+    post_pr_comment "$COMMENT_BODY"
 fi
 
 # Block merge if FAIL and block-on-fail is true

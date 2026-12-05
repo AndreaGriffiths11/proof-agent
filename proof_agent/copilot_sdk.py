@@ -16,19 +16,13 @@ End with exactly one structured verdict heading: ### PASS, ### FAIL, or
 ### PARTIAL.
 """
 
+SEND_TIMEOUT_SECONDS = 300.0
+FUSION_TIERS = {"standard", "high", "max"}
+
 
 def _model() -> str:
     """Return the Copilot SDK model to use for verification."""
     return os.getenv("PROOF_AGENT_COPILOT_MODEL") or os.getenv("PROOF_AGENT_MODEL") or "auto"
-
-
-def _deny_tool_use(_request, _invocation):
-    """Keep Proof Agent verification static by denying all tool requests."""
-    from copilot.session import PermissionDecisionReject
-
-    return PermissionDecisionReject(
-        "Proof Agent verification is static review only; tool use is disabled."
-    )
 
 
 def _github_token(env: dict[str, str] | None = None) -> str | None:
@@ -57,42 +51,114 @@ def _use_logged_in_user(env: dict[str, str]) -> bool:
     )
 
 
-def _runtime_env() -> dict[str, str]:
-    """Build the environment passed to the Copilot SDK runtime."""
-    env = dict(os.environ)
-    for name in ("COPILOT_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"):
-        if not env.get(name):
-            env.pop(name, None)
-    token = _github_token(env)
-    if token:
-        env["COPILOT_GITHUB_TOKEN"] = token
-    # Intentional discarded return: this raises for tokenless CI without opt-in.
-    _use_logged_in_user(env)
-    return env
+def _fusion_tier(env: dict[str, str]) -> str | None:
+    """Return a configured Fusion tier or reject unsupported values."""
+    tier = env.get("PROOF_AGENT_FUSION_TIER", "").strip().lower()
+    if not tier:
+        return None
+    if tier not in FUSION_TIERS:
+        raise ValueError(
+            "PROOF_AGENT_FUSION_TIER must be one of: standard, high, max"
+        )
+    return tier
+
+
+def _byok_provider(env: dict[str, str]) -> tuple[str, dict] | None:
+    """Build SDK provider settings from the existing BYOK environment variables."""
+    base_url = env.get("PROOF_AGENT_PROVIDER_BASE_URL")
+    if not base_url:
+        return None
+
+    model = env.get("PROOF_AGENT_VERIFIER_MODEL") or env.get("PROOF_AGENT_MODEL")
+    if not model:
+        raise ValueError("PROOF_AGENT_MODEL is required for BYOK mode")
+
+    provider_type = env.get("PROOF_AGENT_PROVIDER_TYPE", "openai").lower()
+    if provider_type not in {"openai", "anthropic", "azure"}:
+        provider_type = "openai"
+    if provider_type == "openai":
+        base_url = base_url.rstrip("/")
+        if not base_url.endswith("/v1"):
+            base_url = f"{base_url}/v1"
+
+    provider = {
+        "name": "proof-agent-byok",
+        "type": provider_type,
+        "base_url": base_url,
+    }
+    bearer_token = env.get("PROOF_AGENT_PROVIDER_BEARER_TOKEN")
+    api_key = env.get("PROOF_AGENT_PROVIDER_API_KEY")
+    if bearer_token:
+        provider["bearer_token"] = bearer_token
+    elif api_key:
+        provider["api_key"] = api_key
+
+    if provider_type == "azure":
+        provider["azure"] = {
+            "api_version": env.get(
+                "PROOF_AGENT_PROVIDER_AZURE_API_VERSION", "2024-02-15-preview"
+            )
+        }
+
+    return model, provider
+
+
+def _session_options(
+    byok: tuple[str, dict] | None, fusion_tier: str | None
+) -> dict:
+    options = {
+        "model": byok[0] if byok else ("fusion" if fusion_tier else _model()),
+        "system_message": {"mode": "replace", "content": SYSTEM_PROMPT},
+        "tools": {"available_tools": []},
+    }
+    if byok:
+        options["github"] = {"capi": {"enabled": False}}
+        options["inference"] = {
+            "default_provider": "proof-agent-byok",
+            "providers": [byok[1]],
+        }
+    elif fusion_tier:
+        options["github"] = {"capi": {"fusion_tier": fusion_tier}}
+    return options
+
+
+def _runtime_connection():
+    from copilot import RuntimeConnection
+
+    base_directory = os.getenv("COPILOT_HOME") or os.path.join(
+        os.path.expanduser("~"), ".copilot"
+    )
+    return RuntimeConnection.for_inprocess(base_directory=base_directory)
 
 
 async def verify(prompt: str) -> str:
     """Send a verification prompt through the GitHub Copilot SDK."""
-    from copilot import CopilotClient, RuntimeConnection
+    from copilot import CopilotClient
 
-    env = _runtime_env()
-    token = _github_token(env)
+    env = dict(os.environ)
+    byok = _byok_provider(env)
+    fusion_tier = _fusion_tier(env)
+    if byok and fusion_tier:
+        raise ValueError("Copilot Fusion cannot be used with a BYOK provider")
+
+    github_options = (
+        {"use_logged_in_user": False}
+        if byok
+        else {
+            "token": _github_token(env),
+            "use_logged_in_user": _use_logged_in_user(env),
+        }
+    )
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(),
-        env=env,
-        use_logged_in_user=token is None,
+        mode="empty", runtime=_runtime_connection(), github=github_options
     )
     await client.start()
     try:
-        session_options = {
-            "on_permission_request": _deny_tool_use,
-            "model": _model(),
-        }
-        if token:
-            session_options["github_token"] = token
-        session = await client.create_session(**session_options)
+        session = await client.create_session(
+            **_session_options(byok, fusion_tier)
+        )
         try:
-            response = await session.send_and_wait(f"{SYSTEM_PROMPT}\n\n{prompt}")
+            response = await session.send_and_wait(prompt, timeout=SEND_TIMEOUT_SECONDS)
             content = getattr(getattr(response, "data", None), "content", None)
             if not content:
                 raise RuntimeError("Copilot SDK returned no verification content")
