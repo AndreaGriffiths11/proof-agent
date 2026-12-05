@@ -88,9 +88,19 @@ That's it. Every PR gets automatic verification.
 
 **Uses the GitHub Copilot SDK.** No GitHub Models token is required. In GitHub Actions, the built-in `GITHUB_TOKEN` needs `copilot-requests: write`, and the organization must allow Copilot CLI usage from Actions.
 
+Copilot Fusion is available as an opt-in experimental routing mode. Set
+`fusion-tier` to `standard`, `high`, or `max`; it uses the corresponding
+Copilot Fusion tier instead of the configured model. Fusion isn't available
+when using a custom BYOK provider.
+
 ---
 
 ## 🔑 Custom Model Providers (BYOK)
+
+The Copilot SDK routes requests directly to supported custom providers, so the
+same static-verification prompt, timeout, and response handling apply to
+Copilot and BYOK. Existing `PROOF_AGENT_PROVIDER_*` environment variables are
+still supported.
 
 <details>
 <summary>Use your own model providers for verification.</summary>
@@ -217,6 +227,10 @@ explicitly use an existing Copilot CLI login, set
     # Optional token used for Copilot SDK requests
     # Falls back to github-token when omitted
     copilot-token: ${{ secrets.COPILOT_TOKEN }}
+
+    # Optional experimental Copilot Fusion tier: standard, high, or max
+    # Do not set when using a custom BYOK provider
+    fusion-tier: ''
     
     # Git ref to compare against
     base-ref: origin/main
@@ -241,6 +255,10 @@ explicitly use an existing Copilot CLI login, set
 - `collapse` — First paragraph visible, rest in expandable section
 - `summary` — Verdict + key findings only
 - `full` — Everything visible (analysis truncates at max-comment-length)
+
+The action pins `microsoft-copilot-sdk` 2.0.8. SDK v2 runs its native runtime
+in-process by default and uses `mode="empty"` so verification sessions receive
+no built-in tools.
 
 </details>
 

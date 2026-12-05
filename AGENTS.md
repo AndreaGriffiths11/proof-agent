@@ -63,7 +63,7 @@ Verdict: PASS / FAIL / PARTIAL
 
 - GitHub Actions (`actions/checkout`, `actions/setup-python`, SHA-pinned in CI)
 - GitHub Copilot SDK (requires `copilot-requests: write` permission in Actions)
-- Python packages: `github-copilot-sdk`, `pyyaml`, `requests`
+- Python packages: `microsoft-copilot-sdk`, `pyyaml`
 
 ## GitHub Action Usage
 
@@ -93,6 +93,6 @@ Verdict: PASS / FAIL / PARTIAL
 
 ## Release
 
-- **Latest:** v1.1.3
+- **Latest:** v2.0.0
 - **Repo:** https://github.com/AndreaGriffiths11/proof-agent
 - **Marketplace:** https://github.com/marketplace/actions/proof-agent-verify

@@ -89,7 +89,7 @@ fi
 
 echo ""
 
-# Check if BYOK mode is enabled
+# Select GitHub Copilot or the SDK's named BYOK provider.
 if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
     echo "🔑 BYOK Mode Enabled"
     echo "   Provider: $PROOF_AGENT_PROVIDER_TYPE"
@@ -98,43 +98,28 @@ if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
     echo "   Base URL: $MASKED_URL"
     echo "   Model: ${PROOF_AGENT_MODEL:-default}"
     echo ""
-    
-    # Use the proof-agent Python package for BYOK verification
-    echo "📝 Running verification via custom provider..."
-    
-    COPILOT_EXIT=0
-    VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-byok) || COPILOT_EXIT=$?
-    
-    if [ "$COPILOT_EXIT" -ne 0 ]; then
-        echo "⚠️ BYOK verification failed (exit $COPILOT_EXIT)"
-        echo "Error output:"
-        echo "$VERDICT"
-        echo ""
-        echo "Falling back to manual review mode"
-        VERDICT="### PARTIAL\nBYOK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
-        VERDICT=$(printf '%b' "$VERDICT")
-    fi
+    echo "📝 Running verification via Copilot SDK BYOK..."
 else
-    # Default GitHub Copilot SDK path. GitHub Models/gh-models is deprecated.
     COPILOT_MODEL="${PROOF_AGENT_COPILOT_MODEL:-${PROOF_AGENT_MODEL:-auto}}"
-    
-    echo "📝 Sending verification prompt via GitHub Copilot SDK ($COPILOT_MODEL)..."
-    echo ""
-    
-    COPILOT_EXIT=0
-    VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-copilot 2>&1) || COPILOT_EXIT=$?
-    
-    if [ "$COPILOT_EXIT" -ne 0 ]; then
-        echo "⚠️ Copilot SDK verification failed (exit $COPILOT_EXIT)"
-        echo "Error output:"
-        echo "$VERDICT"
-        echo ""
-        echo "Falling back to manual review mode — prompt saved to verification_prompt.txt"
-        echo "Review the prompt manually and assign a verdict."
-        echo ""
-        VERDICT="### PARTIAL\nCopilot SDK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
-        VERDICT=$(printf '%b' "$VERDICT")
+    if [ -n "$PROOF_AGENT_FUSION_TIER" ]; then
+        COPILOT_MODEL="Fusion (${PROOF_AGENT_FUSION_TIER})"
     fi
+    echo "📝 Sending verification prompt via GitHub Copilot SDK ($COPILOT_MODEL)..."
+fi
+
+COPILOT_EXIT=0
+VERDICT=$(echo "$PROMPT_CONTENT" | proof-agent-verify-copilot 2>&1) || COPILOT_EXIT=$?
+
+if [ "$COPILOT_EXIT" -ne 0 ]; then
+    echo "⚠️ Copilot SDK verification failed (exit $COPILOT_EXIT)"
+    echo "Error output:"
+    echo "$VERDICT"
+    echo ""
+    echo "Falling back to manual review mode — prompt saved to verification_prompt.txt"
+    echo "Review the prompt manually and assign a verdict."
+    echo ""
+    VERDICT="### PARTIAL\nCopilot SDK verification failed (exit $COPILOT_EXIT).\nError: $VERDICT\n\nSee verification_prompt.txt for the full prompt."
+    VERDICT=$(printf '%b' "$VERDICT")
 fi
 
 # Save full verdict
@@ -172,7 +157,7 @@ if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
         VERDICT_BODY="${VERDICT_BODY:0:$MAX_LENGTH}"
         TRUNCATED=true
     fi
-    
+
     # Format verdict for PR comment based on mode.
     # Four-backtick fences so code blocks inside the analysis don't close them early.
     case "$COMMENT_MODE" in
@@ -224,11 +209,13 @@ $VERDICT_BODY
         *)       VERDICT_BADGE="❓ **$VERDICT_TYPE**" ;;
     esac
     
-    # Provider info for BYOK
+    # Provider info
     PROVIDER_INFO=""
     if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
         PROVIDER_MODEL="${PROOF_AGENT_MODEL:-custom model}"
-        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $PROVIDER_MODEL*"
+        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $PROVIDER_MODEL via BYOK*"
+    elif [ -n "$PROOF_AGENT_FUSION_TIER" ]; then
+        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with Copilot Fusion (${PROOF_AGENT_FUSION_TIER})*"
     else
         PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with GitHub Copilot*"
     fi

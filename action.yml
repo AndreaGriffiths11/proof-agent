@@ -1,5 +1,5 @@
 name: 'proof-agent-verify'
-description: 'Adversarial verification for AI-generated code using the GitHub Copilot SDK or custom providers (Anthropic, Azure OpenAI, OpenAI-compatible)'
+description: 'Adversarial verification for AI-generated code using the GitHub Copilot SDK, Copilot Fusion, or custom providers'
 author: 'Andrea Griffiths'
 
 branding:
@@ -17,6 +17,10 @@ inputs:
     default: ''
   copilot-token:
     description: 'GitHub token with copilot-requests:write permission (defaults to github-token).'
+    required: false
+    default: ''
+  fusion-tier:
+    description: 'Experimental Copilot Fusion tier: standard, high, or max. Empty disables Fusion.'
     required: false
     default: ''
   base-ref:
@@ -58,9 +62,8 @@ runs:
     - name: Install proof-agent Python package
       shell: bash
       run: |
-        # Install requests first (needed for BYOK)
-        pip install "requests>=2.25.0" "pyyaml>=6.0" "github-copilot-sdk==1.0.35"
-        python -m copilot download-runtime
+        pip install "pyyaml>=6.0" "microsoft-copilot-sdk==2.0.8"
+        python -m copilot download-runtime --in-process
         # Then install proof-agent without deps (to avoid conflicts)
         pip install --force-reinstall --no-deps "$GITHUB_ACTION_PATH"
 
@@ -91,9 +94,7 @@ runs:
         INPUT_COMMENT_MODE: ${{ inputs.comment-mode }}
         INPUT_MAX_COMMENT_LENGTH: ${{ inputs.max-comment-length }}
         
-        # BYOK env vars inherit from job/step level - no override here
-        # Users set these via job-level env: or step-level env:
-        # PROOF_AGENT_PROVIDER_BASE_URL, PROOF_AGENT_PROVIDER_TYPE, etc.
+        PROOF_AGENT_FUSION_TIER: ${{ inputs.fusion-tier }}
         
         PR_NUMBER: ${{ github.event.pull_request.number }}
         RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
