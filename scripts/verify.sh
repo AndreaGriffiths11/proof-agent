@@ -24,8 +24,18 @@ if [ "${INPUT_FORCE:-false}" = "true" ]; then
   FORCE=true
 fi
 
-# Get changed files
-FILES=$(git diff --name-only "$BASE" HEAD 2>/dev/null || git diff --name-only --cached 2>/dev/null || echo "(no git changes detected)")
+# Fail closed: a missing base (shallow clone, typo) must not look like "no changes".
+if ! git rev-parse --verify --quiet "$BASE^{commit}" >/dev/null; then
+  echo "Error: base ref '$BASE' not found. In GitHub Actions, check out with fetch-depth: 0." >&2
+  exit 1
+fi
+
+TMP_DIR=$(mktemp -d)
+trap 'rm -rf "$TMP_DIR"' EXIT
+
+# Three-dot range: only the changes made since HEAD diverged from BASE.
+FILES=$(git diff --name-only "$BASE"...HEAD)
+git diff "$BASE"...HEAD > "$TMP_DIR/diff"
 
 # Count
 if [ -z "$FILES" ]; then
@@ -34,11 +44,11 @@ else
   FILE_COUNT=$(printf '%s\n' "$FILES" | grep -c '.')
 fi
 
-# Get diff output (full unified diff with context)
-DIFF=$(git diff "$BASE" HEAD 2>/dev/null || echo "(no diff available)")
-
 # Get commit messages since base
-COMMITS=$(git log --oneline "$BASE"..HEAD 2>/dev/null || echo "(no commits)")
+COMMITS=$(git log --oneline "$BASE"..HEAD)
+
+# Read proof-agent.yaml from the base ref so a change can't loosen its own rules.
+git show "$BASE:proof-agent.yaml" > "$TMP_DIR/proof-agent.yaml" 2>/dev/null || : > "$TMP_DIR/proof-agent.yaml"
 
 # Determine if verification is needed using the Python package (single source of truth)
 # Pipe files over stdin to avoid shell injection from filenames.
@@ -47,11 +57,12 @@ if [ "$FORCE" = true ]; then
 else
   SHOULD_VERIFY=$(printf '%s\n' "$FILES" | python3 -c "
 import sys
+from proof_agent.config import ProofConfig
 from proof_agent.verifier import should_verify
 
 files = [line.strip() for line in sys.stdin if line.strip()]
-print('true' if should_verify(files) else 'false')
-")
+print('true' if should_verify(files, ProofConfig.load(sys.argv[1])) else 'false')
+" "$TMP_DIR/proof-agent.yaml")
 fi
 
 if [ "$SHOULD_VERIFY" = false ]; then
@@ -60,10 +71,10 @@ if [ "$SHOULD_VERIFY" = false ]; then
   exit 0
 fi
 
-# Build the prompt via the CLI, passing data through environment variables so
-# arbitrary diff contents (including triple quotes, backslashes, ${...}, etc.)
-# cannot break the Python parser or inject code.
+# Build the prompt via the CLI. The diff goes through a file (no per-variable
+# size limit) and metadata through env vars, so arbitrary diff contents
+# (triple quotes, backslashes, ${...}, etc.) cannot break the parser or inject code.
 PROOF_FILES="$FILES" \
-PROOF_DIFF="$DIFF" \
+PROOF_DIFF_FILE="$TMP_DIR/diff" \
 PROOF_COMMITS="$COMMITS" \
   proof-agent-build-prompt

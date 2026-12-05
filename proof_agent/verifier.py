@@ -50,7 +50,7 @@ def should_verify(
     - Number of non-excluded files >= min_files_changed threshold
     """
     if config is None:
-        config = ProofConfig()
+        config = ProofConfig.load()
 
     # Check always_verify first
     for f in files_changed:
@@ -101,34 +101,22 @@ def build_verification_prompt(request: VerificationRequest) -> str:
 **Review the actual diff. Be specific. Cite exact code. The author CANNOT verify their own work. Default to FAIL if you find ANY critical security issue.**"""
 
 
+# Matches ### PASS, ### Verdict: FAIL, **### PASS**, Final verdict: ### FAIL.
+# A # that ends a word ("C# pass by ref", "F# fail") is not a heading marker.
+_VERDICT_HEADING = re.compile(
+    r"(?<![\w#])\*{0,2}#+\s*(?:verdict\s*:\s*)?(pass|fail|partial)(?=[\s*]|$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
 def parse_verdict(response: str) -> VerificationResult:
     """Parse a verifier's response into a structured result.
 
-    Looks for verdict keywords and extracts issues/evidence.
-    Uses LAST occurrence of verdict to avoid prompt-echo false positives.
-    Handles common model output variations like '### Verdict: PASS'.
+    Looks for verdict headings and extracts issues/evidence.
+    Uses the LAST verdict heading to avoid prompt-echo false positives.
     """
-    
-    # Regex patterns to match various model output formats:
-    # ### PASS, ### Verdict: PASS, **### PASS**, ## PASS, #### Verdict: PASS, etc.
-    patterns = [
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?fail(?:\s|$|\*)', Verdict.FAIL),
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?partial(?:\s|$|\*)', Verdict.PARTIAL),
-        (r'\*{0,2}#+\s*(?:verdict\s*:\s*)?pass(?:\s|$|\*)', Verdict.PASS),
-    ]
-    
-    # Find ALL verdict matches, use the LAST one (avoid prompt-echo)
-    verdict_matches = []
-    for pattern, verdict_type in patterns:
-        for match in re.finditer(pattern, response, re.IGNORECASE | re.MULTILINE):
-            verdict_matches.append((match.start(), verdict_type))
-    
-    # Sort by position and take the last match
-    if verdict_matches:
-        verdict = max(verdict_matches, key=lambda x: x[0])[1]
-    else:
-        # If no structured heading found, default to PARTIAL (safe)
-        verdict = Verdict.PARTIAL
+    matches = _VERDICT_HEADING.findall(response)
+    verdict = Verdict(matches[-1].lower()) if matches else Verdict.PARTIAL
 
     # Extract issues (lines starting with - after FAIL section)
     issues: list[str] = []

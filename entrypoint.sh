@@ -1,6 +1,43 @@
 #!/bin/bash
 set -e
 
+# Random delimiter so verifier text can't close the block and inject other outputs.
+set_multiline_output() {
+    local name="$1" value="$2" delim
+    delim="ghadelim_$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+    {
+        printf '%s<<%s\n' "$name" "$delim"
+        printf '%s\n' "$value"
+        printf '%s\n' "$delim"
+    } >> "$GITHUB_OUTPUT"
+}
+
+# Close a ``` fence left open by head/truncation so it doesn't swallow the rest of the comment.
+close_open_fence() {
+    local fences
+    fences=$(printf '%s\n' "$1" | grep -c '^[[:space:]]*```' || true)
+    if [ $((fences % 2)) -eq 1 ]; then
+        printf '%s\n```' "$1"
+    else
+        printf '%s' "$1"
+    fi
+}
+
+post_pr_comment() {
+    local body="$1" response
+    if response=$(jq -n --arg body "$body" '{body: $body}' | curl -sS --fail-with-body -X POST \
+        -H "Accept: application/vnd.github+json" \
+        -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
+        -H "X-GitHub-Api-Version: 2022-11-28" \
+        "${GITHUB_API_URL:-https://api.github.com}/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
+        -d @-); then
+        echo "✅ Comment posted!"
+    else
+        echo "::warning::Could not post PR comment"
+        printf '%s\n' "$response" | head -5
+    fi
+}
+
 echo "🤖 Proof Agent — Adversarial Verification"
 echo "=========================================="
 echo ""
@@ -23,10 +60,8 @@ if echo "$PROMPT_CONTENT" | grep -q "^SKIP:"; then
     VERDICT="$PROMPT_CONTENT"
     
     # Set outputs
-    echo "verdict=$VERDICT_TYPE" >> $GITHUB_OUTPUT
-    echo "summary<<EOF" >> $GITHUB_OUTPUT
-    echo "$VERDICT" >> $GITHUB_OUTPUT
-    echo "EOF" >> $GITHUB_OUTPUT
+    echo "verdict=$VERDICT_TYPE" >> "$GITHUB_OUTPUT"
+    set_multiline_output summary "$VERDICT"
     
     # Post as PR comment if requested
     if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
@@ -39,20 +74,13 @@ if echo "$PROMPT_CONTENT" | grep -q "^SKIP:"; then
 
 > $SKIP_REASON
 
-Proof Agent runs when at least 3 files changed or a sensitive file is touched.
+Proof Agent runs when the file-count threshold (default 3) is met or a sensitive file is touched.
 
 To force verification, set \`force: true\` in the action or run \`--force\` from the CLI.
 
 [🔗 View logs]($RUN_URL)"
         
-        curl -X POST \
-          -H "Accept: application/vnd.github+json" \
-          -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
-          -H "X-GitHub-Api-Version: 2022-11-28" \
-          "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-          -d "{\"body\":$(echo "$COMMENT_BODY" | jq -Rs .)}" \
-          && echo "✅ Comment posted!" \
-          || echo "⚠️ Could not post PR comment"
+        post_pr_comment "$COMMENT_BODY"
     fi
     
     echo "✨ Verification complete (skipped)!"
@@ -125,10 +153,8 @@ case "$VERDICT_TYPE" in
 esac
 
 # Set outputs
-echo "verdict=$VERDICT_TYPE" >> $GITHUB_OUTPUT
-echo "summary<<EOF" >> $GITHUB_OUTPUT
-echo "$VERDICT" >> $GITHUB_OUTPUT
-echo "EOF" >> $GITHUB_OUTPUT
+echo "verdict=$VERDICT_TYPE" >> "$GITHUB_OUTPUT"
+set_multiline_output summary "$VERDICT"
 
 # Post as PR comment if requested
 if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
@@ -139,51 +165,54 @@ if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
     COMMENT_MODE="${INPUT_COMMENT_MODE:-collapse}"
     MAX_LENGTH="${INPUT_MAX_COMMENT_LENGTH:-2000}"
     
-    # Format verdict for PR comment based on mode
+    # Truncate the analysis before wrapping it, so the fence and <details> stay closed.
+    VERDICT_BODY="$VERDICT"
+    TRUNCATED=false
+    if [ ${#VERDICT_BODY} -gt "$MAX_LENGTH" ]; then
+        VERDICT_BODY="${VERDICT_BODY:0:$MAX_LENGTH}"
+        TRUNCATED=true
+    fi
+    
+    # Format verdict for PR comment based on mode.
+    # Four-backtick fences so code blocks inside the analysis don't close them early.
     case "$COMMENT_MODE" in
         summary)
-            VERDICT_SUMMARY=$(echo "$VERDICT" | head -20)
+            VERDICT_SUMMARY=$(close_open_fence "$(echo "$VERDICT_BODY" | head -20)")
             VERDICT_FORMATTED="$VERDICT_SUMMARY
 
 <details>
 <summary>Full analysis</summary>
 
-\`\`\`
-$VERDICT
-\`\`\`
+\`\`\`\`
+$VERDICT_BODY
+\`\`\`\`
 
 [View full output in action logs]($RUN_URL)
 </details>"
             ;;
         collapse)
-            VERDICT_FIRST_PARA=$(echo "$VERDICT" | head -10)
+            VERDICT_FIRST_PARA=$(close_open_fence "$(echo "$VERDICT_BODY" | head -10)")
             VERDICT_FORMATTED="$VERDICT_FIRST_PARA
 
 <details>
 <summary>📋 Full verification details</summary>
 
-\`\`\`
-$VERDICT
-\`\`\`
+\`\`\`\`
+$VERDICT_BODY
+\`\`\`\`
 </details>
 
 [🔗 View full logs]($RUN_URL)"
             ;;
-        full)
-            VERDICT_FORMATTED="$VERDICT"
-            ;;
         *)
-            VERDICT_FORMATTED="$VERDICT"
+            VERDICT_FORMATTED=$(close_open_fence "$VERDICT_BODY")
             ;;
     esac
     
-    # Truncate if too long
-    if [ ${#VERDICT_FORMATTED} -gt "$MAX_LENGTH" ]; then
-        VERDICT_FORMATTED="${VERDICT_FORMATTED:0:$MAX_LENGTH}
+    if [ "$TRUNCATED" = true ]; then
+        VERDICT_FORMATTED="$VERDICT_FORMATTED
 
-...*[truncated]*
-
-[📋 View full output in action logs]($RUN_URL)"
+...*[truncated]* [📋 View full output in action logs]($RUN_URL)"
     fi
     
     # Verdict badge
@@ -213,14 +242,7 @@ $VERDICT_FORMATTED
 ---
 $PROVIDER_INFO"
     
-    curl -X POST \
-      -H "Accept: application/vnd.github+json" \
-      -H "Authorization: Bearer ${INPUT_GITHUB_TOKEN}" \
-      -H "X-GitHub-Api-Version: 2022-11-28" \
-      "https://api.github.com/repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" \
-      -d "{\"body\":$(echo "$COMMENT_BODY" | jq -Rs .)}" \
-      && echo "✅ Comment posted!" \
-      || echo "⚠️ Could not post PR comment"
+    post_pr_comment "$COMMENT_BODY"
 fi
 
 # Block merge if FAIL and block-on-fail is true

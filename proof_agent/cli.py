@@ -38,23 +38,31 @@ def parse_verdict_cli():
 def build_prompt_cli():
     """Build a verification prompt from environment variables.
 
-    Reads input via environment variables (not argv or inline string
-    interpolation) to prevent shell/Python injection from diff contents
-    or filenames.
+    Reads input via environment variables and a diff file (not argv or
+    inline string interpolation) to prevent shell/Python injection from
+    diff contents or filenames.
 
     Environment variables:
-        PROOF_FILES    — newline-separated list of changed files
-        PROOF_DIFF     — full git diff output
-        PROOF_COMMITS  — commit log (one per line)
+        PROOF_FILES      — newline-separated list of changed files
+        PROOF_DIFF_FILE  — path to a file containing the git diff (preferred;
+                           avoids the per-variable size limit on Linux)
+        PROOF_DIFF       — full git diff output (used when PROOF_DIFF_FILE
+                           is unset)
+        PROOF_COMMITS    — commit log (one per line)
 
     Writes the built prompt to stdout.
 
     Usage:
-        PROOF_FILES="$FILES" PROOF_DIFF="$DIFF" PROOF_COMMITS="$COMMITS" \\
+        PROOF_FILES="$FILES" PROOF_DIFF_FILE="$DIFF_FILE" PROOF_COMMITS="$COMMITS" \\
             proof-agent-build-prompt
     """
     files_raw = os.environ.get("PROOF_FILES", "")
-    diff_text = os.environ.get("PROOF_DIFF", "")
+    diff_file = os.environ.get("PROOF_DIFF_FILE")
+    if diff_file:
+        with open(diff_file, encoding="utf-8", errors="replace") as f:
+            diff_text = f.read()
+    else:
+        diff_text = os.environ.get("PROOF_DIFF", "")
     commits = os.environ.get("PROOF_COMMITS", "")
 
     files_changed = [line.strip() for line in files_raw.splitlines() if line.strip()]

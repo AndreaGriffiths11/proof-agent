@@ -17,6 +17,10 @@ End with exactly one structured verdict heading: ### PASS, ### FAIL, or
 """
 
 
+# The SDK's send_and_wait default (60s) is too short for large diffs.
+SEND_TIMEOUT_SECONDS = 300.0
+
+
 def _model() -> str:
     """Return the Copilot SDK model to use for verification."""
     return os.getenv("PROOF_AGENT_COPILOT_MODEL") or os.getenv("PROOF_AGENT_MODEL") or "auto"
@@ -92,7 +96,9 @@ async def verify(prompt: str) -> str:
             session_options["github_token"] = token
         session = await client.create_session(**session_options)
         try:
-            response = await session.send_and_wait(f"{SYSTEM_PROMPT}\n\n{prompt}")
+            response = await session.send_and_wait(
+                f"{SYSTEM_PROMPT}\n\n{prompt}", timeout=SEND_TIMEOUT_SECONDS
+            )
             content = getattr(getattr(response, "data", None), "content", None)
             if not content:
                 raise RuntimeError("Copilot SDK returned no verification content")

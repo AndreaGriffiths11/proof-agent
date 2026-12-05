@@ -40,7 +40,7 @@ inputs:
     required: false
     default: 'collapse'
   max-comment-length:
-    description: 'Maximum comment length in characters (default: 2000)'
+    description: 'Maximum characters of verifier analysis included in the PR comment (default: 2000)'
     required: false
     default: '2000'
 
@@ -59,22 +59,25 @@ runs:
       shell: bash
       run: |
         # Install requests first (needed for BYOK)
-        pip install "requests>=2.25.0" "pyyaml>=6.0" "github-copilot-sdk>=1.0.8"
+        pip install "requests>=2.25.0" "pyyaml>=6.0" "github-copilot-sdk==1.0.35"
         python -m copilot download-runtime
         # Then install proof-agent without deps (to avoid conflicts)
-        pip install --force-reinstall --no-deps "${{ github.action_path }}"
+        pip install --force-reinstall --no-deps "$GITHUB_ACTION_PATH"
 
     - name: Generate verification prompt
       id: prompt
       shell: bash
       run: |
-        bash ${{ github.action_path }}/scripts/verify.sh "${{ inputs.base-ref }}" > verification_prompt.txt
+        bash "$GITHUB_ACTION_PATH/scripts/verify.sh" "$BASE_REF" > verification_prompt.txt
         echo "Generated verification prompt ($(wc -l < verification_prompt.txt) lines)"
+      env:
+        BASE_REF: ${{ inputs.base-ref }}
+        INPUT_FORCE: ${{ inputs.force }}
     
     - name: Run verification via GitHub Copilot
       id: verify
       shell: bash
-      run: bash ${{ github.action_path }}/entrypoint.sh
+      run: bash "$GITHUB_ACTION_PATH/entrypoint.sh"
       env:
         COPILOT_GITHUB_TOKEN: ${{ inputs.copilot-token != '' && inputs.copilot-token || inputs.github-token }}
         GH_TOKEN: ${{ inputs.github-token }}

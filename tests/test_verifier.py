@@ -36,6 +36,11 @@ class TestShouldVerify:
     def test_empty_files(self):
         assert should_verify([]) is False
 
+    def test_loads_yaml_from_cwd_by_default(self, tmp_path, monkeypatch):
+        (tmp_path / "proof-agent.yaml").write_text("thresholds:\n  min_files_changed: 1\n")
+        monkeypatch.chdir(tmp_path)
+        assert should_verify(["a.py"]) is True
+
 
 # --- parse_verdict ---
 
@@ -136,6 +141,19 @@ Final decision: all good
         result = parse_verdict(text)
         assert result.verdict == Verdict.PASS
 
+    @pytest.mark.parametrize("trailing", [
+        "Use C# pass by ref here",
+        "### Pass-by-reference semantics",
+        "### PASS: requirements for approval",
+    ])
+    def test_later_non_verdict_text_does_not_override_fail(self, trailing):
+        result = parse_verdict(f"### FAIL\n- bug\n\n{trailing}\n")
+        assert result.verdict == Verdict.FAIL
+
+    def test_inline_final_verdict_after_echoed_pass(self):
+        text = "Example:\n### PASS\n\nSQL injection in auth.py:42.\n\nFinal verdict: ### FAIL\n"
+        assert parse_verdict(text).verdict == Verdict.FAIL
+
 
 # --- ProofConfig.load ---
 
@@ -143,18 +161,16 @@ class TestProofConfigLoad:
     def test_defaults_when_no_file(self, tmp_path):
         config = ProofConfig.load(tmp_path / "nonexistent.yaml")
         assert config.thresholds.min_files_changed == 3
-        assert config.retry.max_attempts == 3
 
     def test_load_from_yaml(self, tmp_path):
         f = tmp_path / "proof-agent.yaml"
-        f.write_text("thresholds:\n  min_files_changed: 5\nretry:\n  max_attempts: 2\n")
+        f.write_text("thresholds:\n  min_files_changed: 5\n")
         config = ProofConfig.load(f)
         assert config.thresholds.min_files_changed == 5
-        assert config.retry.max_attempts == 2
 
     def test_partial_yaml(self, tmp_path):
         f = tmp_path / "proof-agent.yaml"
-        f.write_text("thresholds:\n  min_files_changed: 10\n")
+        f.write_text("thresholds:\n  always_verify: ['*.sql']\n")
         config = ProofConfig.load(f)
-        assert config.thresholds.min_files_changed == 10
-        assert config.retry.max_attempts == 3  # default
+        assert config.thresholds.always_verify == ["*.sql"]
+        assert config.thresholds.min_files_changed == 3  # default

@@ -75,7 +75,7 @@ Returns exit code 1 if any checks fail.
 
 ## Configuration
 
-Projects can customize via `proof-agent.yaml` in the repo root (loaded by `proof_agent/config.py`):
+Projects can customize via `proof-agent.yaml` in the repo root (loaded by `proof_agent/config.py`). `scripts/verify.sh` reads it from the base ref, so a change can't loosen its own verification rules:
 
 ```yaml
 thresholds:
@@ -88,10 +88,6 @@ thresholds:
     - "**/*.env*"
   never_verify:
     - "**/.gitignore"
-
-retry:
-  max_attempts: 3
-  escalate_on_max: true
 ```
 
 ## Key Principle

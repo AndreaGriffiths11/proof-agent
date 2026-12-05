@@ -159,7 +159,7 @@ def test_verify_derives_auth_from_token(monkeypatch, token, use_logged_in_user):
     clients = []
 
     class FakeSession:
-        async def send_and_wait(self, _prompt):
+        async def send_and_wait(self, _prompt, timeout=None):
             return SimpleNamespace(data=SimpleNamespace(content="### PASS"))
 
         async def disconnect(self):

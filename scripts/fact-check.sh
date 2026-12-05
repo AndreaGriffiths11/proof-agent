@@ -27,13 +27,13 @@ check_url() {
   status=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 10 "$url" 2>/dev/null || echo "000")
   if [[ "$status" =~ ^[23] ]]; then
     echo -e "  ${GREEN}✓${NC} URL $url → $status"
-    ((PASS_COUNT++))
+    PASS_COUNT=$((PASS_COUNT + 1))
   elif [ "$status" = "000" ]; then
     echo -e "  ${YELLOW}?${NC} URL $url → timeout/unreachable"
-    ((WARN_COUNT++))
+    WARN_COUNT=$((WARN_COUNT + 1))
   else
     echo -e "  ${RED}✗${NC} URL $url → $status"
-    ((FAIL_COUNT++))
+    FAIL_COUNT=$((FAIL_COUNT + 1))
   fi
 }
 
@@ -44,13 +44,13 @@ check_npm_version() {
   registry_ver=$(curl -s "https://registry.npmjs.org/$pkg/$ver" 2>/dev/null | grep -o '"version":"[^"]*"' | head -1 | cut -d'"' -f4)
   if [ "$registry_ver" = "$ver" ]; then
     echo -e "  ${GREEN}✓${NC} npm $pkg@$ver exists"
-    ((PASS_COUNT++))
+    PASS_COUNT=$((PASS_COUNT + 1))
   elif [ -z "$registry_ver" ]; then
     echo -e "  ${RED}✗${NC} npm $pkg@$ver not found on registry"
-    ((FAIL_COUNT++))
+    FAIL_COUNT=$((FAIL_COUNT + 1))
   else
     echo -e "  ${YELLOW}?${NC} npm $pkg@$ver — registry returned $registry_ver"
-    ((WARN_COUNT++))
+    WARN_COUNT=$((WARN_COUNT + 1))
   fi
 }
 
@@ -63,10 +63,10 @@ check_github_action() {
   status=$(curl -sL -o /dev/null -w "%{http_code}" "https://github.com/$repo/tree/$ref" 2>/dev/null || echo "000")
   if [[ "$status" =~ ^[23] ]]; then
     echo -e "  ${GREEN}✓${NC} Action $repo@$ref exists"
-    ((PASS_COUNT++))
+    PASS_COUNT=$((PASS_COUNT + 1))
   else
     echo -e "  ${RED}✗${NC} Action $repo@$ref → $status"
-    ((FAIL_COUNT++))
+    FAIL_COUNT=$((FAIL_COUNT + 1))
   fi
 }
 
@@ -85,7 +85,7 @@ for file in "$@"; do
   echo "=== Checking: $file ==="
 
   # Extract and check URLs
-  URLS=$(grep -oE 'https?://[^ '\''")<>\]]+' "$file" 2>/dev/null | sort -u || true)
+  URLS=$(grep -oE 'https?://[^] '\''")<>]+' "$file" 2>/dev/null | sort -u || true)
   if [ -n "$URLS" ]; then
     echo ""
     echo "URLs found:"

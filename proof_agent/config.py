@@ -26,17 +26,9 @@ class ThresholdConfig:
 
 
 @dataclass
-class RetryConfig:
-    """How to handle FAIL verdicts."""
-    max_attempts: int = 3
-    escalate_on_max: bool = True
-
-
-@dataclass
 class ProofConfig:
     """Full proof-agent configuration."""
     thresholds: ThresholdConfig = field(default_factory=ThresholdConfig)
-    retry: RetryConfig = field(default_factory=RetryConfig)
 
     @classmethod
     def load(cls, path: Optional[str | Path] = None) -> "ProofConfig":
@@ -60,13 +52,6 @@ class ProofConfig:
                 min_files_changed=t.get("min_files_changed", 3),
                 always_verify=t.get("always_verify", config.thresholds.always_verify),
                 never_verify=t.get("never_verify", config.thresholds.never_verify),
-            )
-
-        if "retry" in data:
-            r = data["retry"]
-            config.retry = RetryConfig(
-                max_attempts=r.get("max_attempts", 3),
-                escalate_on_max=r.get("escalate_on_max", True),
             )
 
         return config

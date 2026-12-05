@@ -23,13 +23,13 @@ Proof Agent enforces separation:
 
 1. **Worker agent** makes changes
 2. **Verifier agent** (separate, independent) checks the work
-3. Verifier runs commands, checks facts, assigns a verdict
+3. Verifier statically reviews the diff (no code execution) and assigns a verdict
 
 The verifier has no access to the worker's self-assessment. It must verify with evidence.
 
 **Verdicts:**
 - **PASS** — All checks passed with evidence
-- **FAIL** — Issues found. Report specifics. Retry up to 3 times if auto-fixable.
+- **FAIL** — Issues found. Report specifics. Agent workflows retry up to 3 times if auto-fixable (see [SKILL.md](SKILL.md)).
 - **PARTIAL** — Some checks passed, others couldn't be verified
 
 <details>
@@ -233,21 +233,21 @@ explicitly use an existing Copilot CLI login, set
     # Comment format: collapse (default), summary, or full
     comment-mode: collapse
     
-    # Max comment length in characters
+    # Max characters of verifier analysis in the comment
     max-comment-length: 2000
 ```
 
 **Comment modes:**
 - `collapse` — First paragraph visible, rest in expandable section
 - `summary` — Verdict + key findings only
-- `full` — Everything visible (truncates at max-comment-length)
+- `full` — Everything visible (analysis truncates at max-comment-length)
 
 </details>
 
 <details>
 <summary><strong>Proof Agent Config (proof-agent.yaml)</strong></summary>
 
-Customize thresholds and patterns:
+Customize thresholds and patterns. The file is read from the base ref, so a PR can't loosen the rules it's verified against. Config changes apply to PRs opened after they merge.
 
 ```yaml
 thresholds:
@@ -260,10 +260,6 @@ thresholds:
     - "**/*.env*"
   never_verify:
     - "**/.gitignore"
-
-retry:
-  max_attempts: 3
-  escalate_on_max: true
 ```
 
 </details>
@@ -350,11 +346,19 @@ For private repos, use `secrets.GITHUB_TOKEN` (already has correct permissions).
 <details>
 <summary><strong>SKIP on every PR</strong></summary>
 
-Proof Agent skips if <3 files changed AND no sensitive files detected.
+Proof Agent skips if fewer than `min_files_changed` (default 3) files changed AND no sensitive files detected.
 
 **To force verification:**
+- Set `force: true`, OR
 - Change 3+ files, OR
 - Touch a sensitive file: `*auth*`, `*secret*`, `Dockerfile`, `*.env*`
+
+</details>
+
+<details>
+<summary><strong>"base ref not found"</strong></summary>
+
+The base ref isn't in the checkout. Use `actions/checkout` with `fetch-depth: 0`. Proof Agent fails instead of reporting "no changes" so a shallow clone can't silently skip verification.
 
 </details>
 
