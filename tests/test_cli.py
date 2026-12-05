@@ -59,8 +59,8 @@ class TestParseVerdictCLI:
         assert result.returncode == 0
         assert result.stdout.strip() == "PARTIAL"
     
-    def test_prompt_echo_uses_last_verdict(self):
-        """CLI should use LAST verdict occurrence (avoid prompt-echo bug)."""
+    def test_prompt_echo_fail_takes_priority(self):
+        """A complete FAIL heading takes priority over an example PASS."""
         input_text = """Here's an example of a FAIL verdict:
 
 ### FAIL
@@ -79,7 +79,7 @@ Code is safe to merge.
             text=True
         )
         assert result.returncode == 0
-        assert result.stdout.strip() == "PASS"  # Should use last, not first
+        assert result.stdout.strip() == "FAIL"
     
     def test_empty_input_fallback(self):
         """CLI should handle empty input gracefully."""
@@ -199,8 +199,18 @@ class TestBuildPromptCLI:
 
     def test_missing_env_vars(self):
         """Missing env vars are treated as empty strings."""
-        env = {k: v for k, v in os.environ.items()
-               if k not in ("PROOF_FILES", "PROOF_DIFF", "PROOF_DIFF_FILE", "PROOF_COMMITS")}
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in (
+                "PROOF_FILES",
+                "PROOF_FILES_FILE",
+                "PROOF_DIFF",
+                "PROOF_DIFF_FILE",
+                "PROOF_COMMITS",
+                "PROOF_COMMITS_FILE",
+            )
+        }
         result = subprocess.run(
             [sys.executable, "-m", "proof_agent.cli", "build-prompt"],
             capture_output=True,
@@ -223,6 +233,30 @@ class TestBuildPromptCLI:
         )
         assert result.returncode == 0, result.stderr
         assert "from_diff_file = True" in result.stdout
+
+    def test_reads_large_metadata_from_files(self, tmp_path):
+        files_file = tmp_path / "files"
+        files_file.write_text(f"{'x' * (140 * 1024)}.py\n")
+        commits_file = tmp_path / "commits"
+        commits_file.write_text(f"abc123 {'y' * (140 * 1024)}\n")
+        env = {
+            **os.environ,
+            "PROOF_FILES_FILE": str(files_file),
+            "PROOF_COMMITS_FILE": str(commits_file),
+        }
+        env.pop("PROOF_FILES", None)
+        env.pop("PROOF_COMMITS", None)
+
+        result = subprocess.run(
+            [sys.executable, "-m", "proof_agent.cli", "build-prompt"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert f"{'x' * (140 * 1024)}.py" in result.stdout
+        assert f"abc123 {'y' * (140 * 1024)}" in result.stdout
 
 
 VERIFY_SH = Path(__file__).resolve().parent.parent / "scripts" / "verify.sh"
@@ -260,7 +294,7 @@ class TestVerifyScript:
         git("init", "-q", "-b", "main")
         commit({"README": "base\n"}, "base")
         git("checkout", "-qb", "feature")
-        return SimpleNamespace(git=git, commit=commit, verify=verify)
+        return SimpleNamespace(git=git, commit=commit, verify=verify, path=tmp_path)
 
     def test_missing_base_fails_closed(self, repo):
         repo.commit({"a.py": "1", "b.py": "2", "c.py": "3"}, "work")
@@ -286,6 +320,26 @@ class TestVerifyScript:
         repo.commit({"a.py": "1"}, "one file")
         result = repo.verify("main")
         assert result.returncode == 0, result.stderr
+        assert "SKIP" not in result.stdout
+
+    @pytest.mark.parametrize("kind", ["symlink", "directory"])
+    def test_invalid_base_config_fails_closed(self, repo, kind):
+        repo.git("checkout", "-q", "main")
+        config_path = repo.path / "proof-agent.yaml"
+        if kind == "symlink":
+            config_path.symlink_to("missing-target.yaml")
+        else:
+            config_path.mkdir()
+            (config_path / "nested").write_text("not a file")
+        repo.git("add", "proof-agent.yaml")
+        repo.git("commit", "-qm", "invalid config")
+        repo.git("checkout", "-q", "feature")
+        repo.commit({"a.py": "1", "b.py": "2", "c.py": "3"}, "work")
+
+        result = repo.verify("main")
+
+        assert result.returncode != 0
+        assert "proof-agent.yaml" in result.stderr
         assert "SKIP" not in result.stdout
 
     def test_upstream_changes_are_excluded(self, repo):

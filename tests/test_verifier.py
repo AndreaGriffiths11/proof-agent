@@ -74,8 +74,8 @@ class TestParseVerdict:
         result = parse_verdict(text)
         assert len(result.issues) == 2
 
-    def test_prompt_echo_false_fail(self):
-        """Regression: Verifier echoes prompt example, uses LAST verdict."""
+    def test_prompt_echo_fail_takes_priority_over_pass(self):
+        """A complete FAIL heading must not be overridden by an example PASS."""
         text = """Here's an example of a FAIL verdict:
 
 ### FAIL
@@ -88,8 +88,7 @@ No security issues found.
 Code is safe to merge.
 """
         result = parse_verdict(text)
-        # Should use LAST occurrence (PASS), not first (FAIL from example)
-        assert result.verdict == Verdict.PASS
+        assert result.verdict == Verdict.FAIL
 
     def test_gemma_verdict_format(self):
         """Test Gemma's '### Verdict: PASS' format."""
@@ -121,8 +120,7 @@ Code is safe to merge.
         result = parse_verdict(text)
         assert result.verdict == Verdict.PASS
 
-    def test_multiple_verdict_formats_last_wins(self):
-        """Test that when multiple formats exist, last one wins."""
+    def test_fail_takes_priority_over_partial_and_pass(self):
         text = """## FAIL
 Early fail assessment
 
@@ -133,7 +131,10 @@ Actually, some things unclear
 Final decision: all good
 """
         result = parse_verdict(text)
-        assert result.verdict == Verdict.PASS
+        assert result.verdict == Verdict.FAIL
+
+    def test_partial_takes_priority_over_pass(self):
+        assert parse_verdict("### PASS\n### PARTIAL").verdict == Verdict.PARTIAL
 
     def test_whitespace_handling(self):
         """Test verdict patterns with various whitespace."""
@@ -178,6 +179,25 @@ Final decision: all good
     def test_indented_code_fence_does_not_hide_verdict(self):
         result = parse_verdict("    ```markdown\n### FAIL\n")
         assert result.verdict == Verdict.FAIL
+
+    @pytest.mark.parametrize("indent", ["    ", "\t"])
+    def test_indented_code_verdict_is_not_accepted(self, indent):
+        assert parse_verdict(f"### FAIL\n{indent}### PASS\n").verdict == Verdict.FAIL
+        assert parse_verdict(f"{indent}### PASS\n").verdict == Verdict.PARTIAL
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "> ```markdown\n> ### FAIL\n> ```\n\n### PASS\n",
+            "- ```markdown\n  ### FAIL\n  ```\n\n### PASS\n",
+        ],
+    )
+    def test_quoted_or_list_fenced_fail_takes_priority(self, text):
+        assert parse_verdict(text).verdict == Verdict.FAIL
+
+    def test_fence_closer_allows_trailing_tabs_for_issue_extraction(self):
+        text = "### FAIL\n```markdown\n- example issue\n```\t\n- real issue\n"
+        assert parse_verdict(text).issues == ["real issue"]
 
 
 # --- ProofConfig.load ---

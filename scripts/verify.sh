@@ -44,11 +44,27 @@ else
   FILE_COUNT=$(printf '%s\n' "$FILES" | grep -c '.')
 fi
 
-# Get commit messages since base
-COMMITS=$(git log --oneline "$BASE"..HEAD)
+# Save commit messages since base without placing large metadata in variables.
+git log --oneline "$BASE"..HEAD > "$TMP_DIR/commits"
 
 # Read proof-agent.yaml from the base ref so a change can't loosen its own rules.
-git show "$BASE:proof-agent.yaml" > "$TMP_DIR/proof-agent.yaml" 2>/dev/null || : > "$TMP_DIR/proof-agent.yaml"
+BASE_CONFIG_ENTRY=$(git ls-tree "$BASE" -- proof-agent.yaml)
+if [ -z "$BASE_CONFIG_ENTRY" ]; then
+  : > "$TMP_DIR/proof-agent.yaml"
+else
+  case "$BASE_CONFIG_ENTRY" in
+    "100644 blob "*|"100755 blob "*)
+      if ! git show "$BASE:proof-agent.yaml" > "$TMP_DIR/proof-agent.yaml"; then
+        echo "Error: unable to read proof-agent.yaml from base ref '$BASE'." >&2
+        exit 1
+      fi
+      ;;
+    *)
+      echo "Error: proof-agent.yaml in base ref '$BASE' must be a regular, non-symlink file." >&2
+      exit 1
+      ;;
+  esac
+fi
 
 # Determine if verification is needed using the Python package (single source of truth)
 # Pipe files over stdin to avoid shell injection from filenames.
@@ -71,10 +87,10 @@ if [ "$SHOULD_VERIFY" = false ]; then
   exit 0
 fi
 
-# Build the prompt via the CLI. The diff goes through a file (no per-variable
-# size limit) and metadata through env vars, so arbitrary diff contents
-# (triple quotes, backslashes, ${...}, etc.) cannot break the parser or inject code.
-PROOF_FILES="$FILES" \
+# Build the prompt via the CLI. Diff and metadata go through files (no
+# per-variable size limit), so arbitrary contents cannot break the parser.
+printf '%s\n' "$FILES" > "$TMP_DIR/files"
+PROOF_FILES_FILE="$TMP_DIR/files" \
 PROOF_DIFF_FILE="$TMP_DIR/diff" \
-PROOF_COMMITS="$COMMITS" \
+PROOF_COMMITS_FILE="$TMP_DIR/commits" \
   proof-agent-build-prompt

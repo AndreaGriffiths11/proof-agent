@@ -91,12 +91,13 @@ echo ""
 
 # Select GitHub Copilot or the SDK's named BYOK provider.
 if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
+    VERIFIER_MODEL="${PROOF_AGENT_VERIFIER_MODEL:-${PROOF_AGENT_MODEL:-not configured}}"
     echo "🔑 BYOK Mode Enabled"
     echo "   Provider: $PROOF_AGENT_PROVIDER_TYPE"
     # Mask potential credentials in URL
     MASKED_URL=$(echo "$PROOF_AGENT_PROVIDER_BASE_URL" | sed 's/\?.*$//' | sed 's/:[^@]*@/:***@/')
     echo "   Base URL: $MASKED_URL"
-    echo "   Model: ${PROOF_AGENT_MODEL:-default}"
+    echo "   Model: $VERIFIER_MODEL"
     echo ""
     echo "📝 Running verification via Copilot SDK BYOK..."
 else
@@ -211,9 +212,10 @@ $VERDICT_FENCE
     
     # Provider info
     PROVIDER_INFO=""
-    if [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
-        PROVIDER_MODEL="${PROOF_AGENT_MODEL:-custom model}"
-        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $PROVIDER_MODEL via BYOK*"
+    if [ "$COPILOT_EXIT" -ne 0 ]; then
+        PROVIDER_INFO="*Copilot SDK verification failed; review the saved prompt manually.*"
+    elif [ -n "$PROOF_AGENT_PROVIDER_BASE_URL" ]; then
+        PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with $VERIFIER_MODEL via BYOK*"
     elif [ -n "$PROOF_AGENT_FUSION_TIER" ]; then
         PROVIDER_INFO="*Verified using [Proof Agent](https://github.com/AndreaGriffiths11/proof-agent) with Copilot Fusion (${PROOF_AGENT_FUSION_TIER})*"
     else

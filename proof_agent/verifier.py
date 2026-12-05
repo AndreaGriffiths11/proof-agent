@@ -105,7 +105,7 @@ def build_verification_prompt(request: VerificationRequest) -> str:
 # word. A single # is intentionally excluded so prose such as "# pass" cannot
 # override an earlier verdict.
 _VERDICT_HEADING = re.compile(
-    r"^[ \t>]*(?:final[ \t]+verdict[ \t]*:[ \t]*)?"
+    r"^(?: {0,3}>[ \t]?)* {0,3}(?:final[ \t]+verdict[ \t]*:[ \t]*)?"
     r"\*{0,2}[ \t]*#{2,6}[ \t]*(?:verdict[ \t]*:[ \t]*)?"
     r"(pass|fail|partial)(?P<suffix>.*?)[ \t]*\*{0,2}[ \t]*$",
     re.IGNORECASE,
@@ -114,7 +114,7 @@ _VERDICT_DECORATION = re.compile(
     r"(?:[ \t]+#+)?[ \t]*(?:✅|❌|⚠️)?[ \t]*"
 )
 _FENCE_OPEN = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`{3,}|~{3,})(.*)$")
-_FENCE_CLOSE = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`+|~+)[ ]*$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`+|~+)[ \t]*$")
 
 
 def _lines_outside_fenced_blocks(response: str) -> list[str]:
@@ -148,16 +148,24 @@ def _lines_outside_fenced_blocks(response: str) -> list[str]:
 def parse_verdict(response: str) -> VerificationResult:
     """Parse a verifier's response into a structured result.
 
-    Looks for verdict headings and extracts issues/evidence.
-    Uses the LAST verdict heading to avoid prompt-echo false positives.
+    Any complete FAIL heading takes priority, followed by PARTIAL and PASS.
+    This fails closed when examples or quoted/fenced headings are present.
+    Indented code headings are excluded; fences are not needed to select a
+    verdict. Issues and unverifiable items are extracted outside fenced blocks.
     """
     visible_lines = _lines_outside_fenced_blocks(response)
     matches = []
-    for line in visible_lines:
+    for line in response.splitlines():
+        if line.startswith("\t") or line.startswith("    "):
+            continue
         match = _VERDICT_HEADING.fullmatch(line)
         if match and _VERDICT_DECORATION.fullmatch(match.group("suffix")):
-            matches.append(match.group(1))
-    verdict = Verdict(matches[-1].lower()) if matches else Verdict.PARTIAL
+            matches.append(Verdict(match.group(1).lower()))
+    verdict = next(
+        (candidate for candidate in (Verdict.FAIL, Verdict.PARTIAL, Verdict.PASS)
+         if candidate in matches),
+        Verdict.PARTIAL,
+    )
 
     # Extract issues (lines starting with - after FAIL section)
     issues: list[str] = []

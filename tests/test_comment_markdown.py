@@ -34,6 +34,30 @@ def test_close_open_fence_supports_tilde_fences():
     )
 
 
+def test_close_open_fence_accepts_trailing_tabs():
+    text = "~~~python\ncode\n~~~\t\nfooter"
+    assert _run_helper("close-open-fence", text) == text
+
+
+def test_close_open_fence_tracks_list_item_indentation():
+    text = "- ```python\n  truncated code"
+    assert _run_helper("close-open-fence", text) == (
+        "- ```python\n  truncated code\n  ```\n"
+    )
+
+
+def test_close_open_fence_does_not_close_top_level_fence_from_quote():
+    text = "~~~python\n> ~~~\ntruncated code"
+    assert _run_helper("close-open-fence", text) == (
+        "~~~python\n> ~~~\ntruncated code\n~~~\n"
+    )
+
+
+def test_close_open_fence_ends_with_blockquote_container():
+    text = "> ```python\n> code\noutside quote"
+    assert _run_helper("close-open-fence", text) == text
+
+
 def test_indented_code_block_is_not_treated_as_open_fence():
     text = "    ```python\ntruncated code"
     assert _run_helper("close-open-fence", text) == text
