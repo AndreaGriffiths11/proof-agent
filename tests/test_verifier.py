@@ -154,6 +154,31 @@ Final decision: all good
         text = "Example:\n### PASS\n\nSQL injection in auth.py:42.\n\nFinal verdict: ### FAIL\n"
         assert parse_verdict(text).verdict == Verdict.FAIL
 
+    @pytest.mark.parametrize("later", ["### PASS criteria", "# pass"])
+    def test_incomplete_heading_does_not_override_fail(self, later):
+        result = parse_verdict(f"### FAIL\n- bug\n\n{later}\n")
+        assert result.verdict == Verdict.FAIL
+
+    def test_fenced_verdict_examples_do_not_override_fail(self):
+        text = """### FAIL
+- bug
+
+```markdown
+### PASS
+```
+
+~~~markdown
+### PASS
+~~~
+"""
+        result = parse_verdict(text)
+        assert result.verdict == Verdict.FAIL
+        assert result.issues == ["bug"]
+
+    def test_indented_code_fence_does_not_hide_verdict(self):
+        result = parse_verdict("    ```markdown\n### FAIL\n")
+        assert result.verdict == Verdict.FAIL
+
 
 # --- ProofConfig.load ---
 

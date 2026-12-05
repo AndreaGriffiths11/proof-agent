@@ -117,7 +117,16 @@ def test_cli_login_is_allowed_when_ci_is_false(monkeypatch):
     ("token", "use_logged_in_user"),
     [("github-token", False), (None, True)],
 )
-def test_verify_derives_auth_from_token(monkeypatch, token, use_logged_in_user):
+@pytest.mark.parametrize(
+    ("copilot_home", "expected_base_directory"),
+    [
+        (None, os.path.join(os.path.expanduser("~"), ".copilot")),
+        ("/tmp/custom-copilot-home", "/tmp/custom-copilot-home"),
+    ],
+)
+def test_verify_derives_auth_from_token(
+    monkeypatch, token, use_logged_in_user, copilot_home, expected_base_directory
+):
     clients = []
     sent = []
     runtimes = []
@@ -156,6 +165,10 @@ def test_verify_derives_auth_from_token(monkeypatch, token, use_logged_in_user):
     monkeypatch.setenv("CI", "false")
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
     monkeypatch.delenv("GH_TOKEN", raising=False)
+    if copilot_home is None:
+        monkeypatch.delenv("COPILOT_HOME", raising=False)
+    else:
+        monkeypatch.setenv("COPILOT_HOME", copilot_home)
     if token:
         monkeypatch.setenv("COPILOT_GITHUB_TOKEN", token)
     else:
@@ -174,7 +187,7 @@ def test_verify_derives_auth_from_token(monkeypatch, token, use_logged_in_user):
     assert clients[0].kwargs["mode"] == "empty"
     assert clients[0].kwargs["runtime"] == "runtime"
     assert runtimes == [
-        {"base_directory": os.path.join(os.path.expanduser("~"), ".copilot")}
+        {"base_directory": expected_base_directory}
     ]
     assert clients[0].kwargs["github"]["use_logged_in_user"] is use_logged_in_user
     assert clients[0].kwargs["github"]["token"] == token

@@ -101,12 +101,48 @@ def build_verification_prompt(request: VerificationRequest) -> str:
 **Review the actual diff. Be specific. Cite exact code. The author CANNOT verify their own work. Default to FAIL if you find ANY critical security issue.**"""
 
 
-# Matches ### PASS, ### Verdict: FAIL, **### PASS**, Final verdict: ### FAIL.
-# A # that ends a word ("C# pass by ref", "F# fail") is not a heading marker.
+# Match complete verdict headings, not headings that merely begin with a verdict
+# word. A single # is intentionally excluded so prose such as "# pass" cannot
+# override an earlier verdict.
 _VERDICT_HEADING = re.compile(
-    r"(?<![\w#])\*{0,2}#+\s*(?:verdict\s*:\s*)?(pass|fail|partial)(?=[\s*]|$)",
-    re.IGNORECASE | re.MULTILINE,
+    r"^[ \t>]*(?:final[ \t]+verdict[ \t]*:[ \t]*)?"
+    r"\*{0,2}[ \t]*#{2,6}[ \t]*(?:verdict[ \t]*:[ \t]*)?"
+    r"(pass|fail|partial)(?P<suffix>.*?)[ \t]*\*{0,2}[ \t]*$",
+    re.IGNORECASE,
 )
+_VERDICT_DECORATION = re.compile(
+    r"(?:[ \t]+#+)?[ \t]*(?:✅|❌|⚠️)?[ \t]*"
+)
+_FENCE_OPEN = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`{3,}|~{3,})(.*)$")
+_FENCE_CLOSE = re.compile(r"^ {0,3}(?:>[ ]{0,3})*(`+|~+)[ ]*$")
+
+
+def _lines_outside_fenced_blocks(response: str) -> list[str]:
+    """Return Markdown lines outside fenced code blocks."""
+    visible_lines = []
+    fence: tuple[str, int] | None = None
+
+    for line in response.splitlines():
+        if fence:
+            closing = _FENCE_CLOSE.fullmatch(line)
+            if (
+                closing
+                and closing.group(1)[0] == fence[0]
+                and len(closing.group(1)) >= fence[1]
+            ):
+                fence = None
+            continue
+
+        opening = _FENCE_OPEN.fullmatch(line)
+        if opening:
+            marker, info = opening.groups()
+            if marker[0] != "`" or "`" not in info:
+                fence = (marker[0], len(marker))
+                continue
+
+        visible_lines.append(line)
+
+    return visible_lines
 
 
 def parse_verdict(response: str) -> VerificationResult:
@@ -115,13 +151,18 @@ def parse_verdict(response: str) -> VerificationResult:
     Looks for verdict headings and extracts issues/evidence.
     Uses the LAST verdict heading to avoid prompt-echo false positives.
     """
-    matches = _VERDICT_HEADING.findall(response)
+    visible_lines = _lines_outside_fenced_blocks(response)
+    matches = []
+    for line in visible_lines:
+        match = _VERDICT_HEADING.fullmatch(line)
+        if match and _VERDICT_DECORATION.fullmatch(match.group("suffix")):
+            matches.append(match.group(1))
     verdict = Verdict(matches[-1].lower()) if matches else Verdict.PARTIAL
 
     # Extract issues (lines starting with - after FAIL section)
     issues: list[str] = []
     in_fail = False
-    for line in response.split("\n"):
+    for line in visible_lines:
         if "FAIL" in line and "#" in line:
             in_fail = True
             continue
@@ -133,7 +174,7 @@ def parse_verdict(response: str) -> VerificationResult:
     # Extract unverifiable items (for PARTIAL)
     unverifiable: list[str] = []
     in_unverified = False
-    for line in response.split("\n"):
+    for line in visible_lines:
         if "could not be verified" in line.lower() or "unverifiable" in line.lower():
             in_unverified = True
             continue

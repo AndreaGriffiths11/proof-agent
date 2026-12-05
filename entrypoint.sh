@@ -1,6 +1,8 @@
 #!/bin/bash
 set -e
 
+ACTION_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
 # Random delimiter so verifier text can't close the block and inject other outputs.
 set_multiline_output() {
     local name="$1" value="$2" delim
@@ -12,15 +14,13 @@ set_multiline_output() {
     } >> "$GITHUB_OUTPUT"
 }
 
-# Close a ``` fence left open by head/truncation so it doesn't swallow the rest of the comment.
+# Close an unclosed Markdown fence left open by truncation.
 close_open_fence() {
-    local fences
-    fences=$(printf '%s\n' "$1" | grep -c '^[[:space:]]*```' || true)
-    if [ $((fences % 2)) -eq 1 ]; then
-        printf '%s\n```' "$1"
-    else
-        printf '%s' "$1"
-    fi
+    printf '%s' "$1" | python3 -I "$ACTION_DIR/scripts/comment_markdown.py" close-open-fence
+}
+
+markdown_fence() {
+    printf '%s' "$1" | python3 -I "$ACTION_DIR/scripts/comment_markdown.py" safe-fence
 }
 
 post_pr_comment() {
@@ -159,7 +159,7 @@ if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
     fi
 
     # Format verdict for PR comment based on mode.
-    # Four-backtick fences so code blocks inside the analysis don't close them early.
+    VERDICT_FENCE=$(markdown_fence "$VERDICT_BODY")
     case "$COMMENT_MODE" in
         summary)
             VERDICT_SUMMARY=$(close_open_fence "$(echo "$VERDICT_BODY" | head -20)")
@@ -168,9 +168,9 @@ if [ "$INPUT_POST_COMMENT" = "true" ] && [ -n "$PR_NUMBER" ]; then
 <details>
 <summary>Full analysis</summary>
 
-\`\`\`\`
+$VERDICT_FENCE
 $VERDICT_BODY
-\`\`\`\`
+$VERDICT_FENCE
 
 [View full output in action logs]($RUN_URL)
 </details>"
@@ -182,9 +182,9 @@ $VERDICT_BODY
 <details>
 <summary>📋 Full verification details</summary>
 
-\`\`\`\`
+$VERDICT_FENCE
 $VERDICT_BODY
-\`\`\`\`
+$VERDICT_FENCE
 </details>
 
 [🔗 View full logs]($RUN_URL)"

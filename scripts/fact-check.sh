@@ -85,7 +85,7 @@ for file in "$@"; do
   echo "=== Checking: $file ==="
 
   # Extract and check URLs
-  URLS=$(grep -oE 'https?://[^] '\''")<>]+' "$file" 2>/dev/null | sort -u || true)
+  URLS=$(grep -oE 'https?://[^] '\''")<>` ]+' "$file" 2>/dev/null | sort -u || true)
   if [ -n "$URLS" ]; then
     echo ""
     echo "URLs found:"

@@ -298,6 +298,28 @@ class TestVerifyScript:
         assert "a.py" in result.stdout
         assert "upstream_only.py" not in result.stdout
 
+    def test_checkout_cannot_shadow_threshold_import(self, repo, tmp_path):
+        repo.commit({"a.py": "1", "b.py": "2", "c.py": "3"}, "work")
+        shadow = tmp_path / "proof_agent"
+        shadow.mkdir()
+        (shadow / "__init__.py").write_text("")
+        (shadow / "config.py").write_text(
+            "class ProofConfig:\n"
+            "    @staticmethod\n"
+            "    def load(_path):\n"
+            "        return None\n"
+        )
+        (shadow / "verifier.py").write_text(
+            "def should_verify(_files, _config):\n"
+            "    return False\n"
+        )
+
+        result = repo.verify("main")
+
+        assert result.returncode == 0, result.stderr
+        assert "SKIP" not in result.stdout
+        assert "a.py" in result.stdout
+
 
 class _StringIO:
     """Tiny stdin stand-in for the monkeypatched exception test."""

@@ -55,7 +55,7 @@ git show "$BASE:proof-agent.yaml" > "$TMP_DIR/proof-agent.yaml" 2>/dev/null || :
 if [ "$FORCE" = true ]; then
   SHOULD_VERIFY="true"
 else
-  SHOULD_VERIFY=$(printf '%s\n' "$FILES" | python3 -c "
+  SHOULD_VERIFY=$(printf '%s\n' "$FILES" | python3 -I -c "
 import sys
 from proof_agent.config import ProofConfig
 from proof_agent.verifier import should_verify
